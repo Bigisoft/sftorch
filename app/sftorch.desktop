@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Flashlight
+Icon=/usr/share/sftorch/icon.png
+Exec=sailfish-qml sftorch
+X-Nemo-Single-Instance=yes
+
+[X-Sailjail]
+Sandboxing=Disabled

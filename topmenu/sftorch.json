@@ -1,0 +1,14 @@
+{
+    "entries": [
+        {
+            "path": "system_settings/look_and_feel/topmenu/flashlight/brightness_slider",
+            "type": "custom",
+            "title": "Flashlight brightness",
+            "icon": "image://theme/icon-m-flashlight",
+            "params": {
+                "source": "/usr/share/sftorch/FlashlightBrightnessSlider.qml",
+                "type": "list"
+            }
+        }
+    ]
+}

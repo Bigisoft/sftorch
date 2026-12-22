@@ -1,0 +1,170 @@
+import QtQuick 2.0
+import Sailfish.Silica 1.0
+import Nemo.DBus 2.0
+
+ApplicationWindow {
+    id: app
+
+    property bool torchOn: false
+    property int brightness: 100
+    property int battery: -1
+    property int minBattery: 3
+    property bool serviceUp: false
+    property string error: ""
+
+    DBusInterface {
+        id: svc
+        service: "org.sftorch"
+        path: "/org/sftorch"
+        iface: "org.sftorch"
+    }
+
+    function refresh() {
+        svc.typedCall("State", [], function (json) {
+            var s = JSON.parse(json)
+            torchOn = s.on
+            battery = s.battery
+            minBattery = s.min
+            if (!slider.down)
+                brightness = s.brightness
+            serviceUp = true
+        }, function () { serviceUp = false })
+    }
+
+    function toggle() {
+        svc.typedCall("Toggle", [], function (on) {
+            torchOn = on
+            error = ""
+        }, function (err) {
+            error = battery >= 0 && battery <= minBattery
+                    ? qsTr("Battery is at %1%. The flashlight stays off until you charge.").arg(battery)
+                    : qsTr("Could not switch the flashlight.")
+        })
+    }
+
+    Timer {
+        interval: 1000
+        repeat: true
+        triggeredOnStart: true
+        running: Qt.application.state === Qt.ApplicationActive || app.applicationActive
+        onTriggered: refresh()
+    }
+
+    // Send brightness changes while dragging, at most every 120 ms.
+    Timer {
+        id: sendTimer
+        interval: 120
+        onTriggered: svc.typedCall("SetBrightness", [{ "type": "i", "value": Math.round(slider.value) }])
+    }
+
+    initialPage: Component {
+        Page {
+            SilicaFlickable {
+                anchors.fill: parent
+                contentHeight: column.height
+
+                Column {
+                    id: column
+                    width: parent.width
+                    spacing: Theme.paddingLarge
+
+                    PageHeader { title: qsTr("Flashlight") }
+
+                    Item {
+                        width: parent.width
+                        height: Theme.itemSizeHuge * 2
+
+                        Rectangle {
+                            id: button
+                            anchors.centerIn: parent
+                            width: Theme.itemSizeHuge * 1.6
+                            height: width
+                            radius: width / 2
+                            color: app.torchOn ? Theme.highlightColor : "transparent"
+                            opacity: app.torchOn ? 0.35 + 0.65 * app.brightness / 100 : 1
+                            border.width: Theme.paddingSmall / 2
+                            border.color: app.torchOn ? Theme.highlightColor : Theme.secondaryColor
+                        }
+                        Icon {
+                            anchors.centerIn: button
+                            source: "image://theme/icon-m-flashlight"
+                            width: Theme.iconSizeExtraLarge; height: width
+                            sourceSize { width: width; height: height }
+                            highlighted: mouse.pressed
+                        }
+                        Label {
+                            anchors { top: button.bottom; topMargin: Theme.paddingMedium; horizontalCenter: parent.horizontalCenter }
+                            text: app.torchOn ? qsTr("On") : qsTr("Off")
+                            color: Theme.highlightColor
+                            font.pixelSize: Theme.fontSizeLarge
+                        }
+                        MouseArea {
+                            id: mouse
+                            anchors.fill: button
+                            enabled: app.serviceUp
+                            onClicked: app.toggle()
+                        }
+                    }
+
+                    Slider {
+                        id: slider
+                        width: parent.width
+                        label: qsTr("Brightness")
+                        minimumValue: 1
+                        maximumValue: 100
+                        stepSize: 1
+                        value: app.brightness
+                        valueText: Math.round(value) + "%"
+                        enabled: app.serviceUp
+                        onValueChanged: if (down) sendTimer.restart()
+                        onDownChanged: if (!down) {
+                            app.brightness = Math.round(value)
+                            sendTimer.restart()
+                        }
+                    }
+
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        color: Theme.errorColor
+                        visible: text.length > 0
+                        text: !app.serviceUp ? qsTr("The flashlight service is not running.") : app.error
+                    }
+
+                    Label {
+                        x: Theme.horizontalPageMargin
+                        width: parent.width - 2 * x
+                        wrapMode: Text.Wrap
+                        color: Theme.secondaryHighlightColor
+                        font.pixelSize: Theme.fontSizeSmall
+                        text: qsTr("Double-press the power button to switch the flashlight on, with the screen on or off. One press switches it off again.\n\nThe brightness also applies to the flashlight switch in the top menu. The flashlight turns off by itself at %1% battery unless the phone is charging.").arg(app.minBattery)
+                    }
+                }
+            }
+        }
+    }
+
+    cover: Component {
+        CoverBackground {
+            Icon {
+                anchors.centerIn: parent
+                source: "image://theme/icon-m-flashlight"
+                width: Theme.iconSizeLarge; height: width
+                sourceSize { width: width; height: height }
+                color: app.torchOn ? Theme.highlightColor : Theme.primaryColor
+            }
+            Label {
+                anchors { bottom: parent.bottom; bottomMargin: Theme.paddingLarge * 2; horizontalCenter: parent.horizontalCenter }
+                text: app.torchOn ? qsTr("On") + " " + app.brightness + "%" : qsTr("Off")
+                color: Theme.highlightColor
+            }
+            CoverActionList {
+                CoverAction {
+                    iconSource: "image://theme/icon-cover-" + (app.torchOn ? "cancel" : "play")
+                    onTriggered: app.toggle()
+                }
+            }
+        }
+    }
+}

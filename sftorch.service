@@ -1,0 +1,12 @@
+[Unit]
+Description=Flashlight power key toggle, brightness and battery cut-off (sftorch)
+After=mce.service user@100000.service
+Wants=user@100000.service
+
+[Service]
+ExecStart=/usr/local/bin/sftorch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
