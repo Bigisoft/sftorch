@@ -13,16 +13,13 @@ The top menu's own flashlight switch keeps working and stays in sync.
 
 ## Install
 
-You need a Jolla phone with Sailfish OS 5.x and **Developer mode** turned on (Settings > Developer tools) with a root password set. Then, in the Terminal app:
+1. On your Jolla phone, allow apps from outside the Jolla Store: **Settings > Security > Untrusted software** and turn it on.
+2. Download the latest **sftorch-...aarch64.rpm** from the [Releases page](https://github.com/Bigisoft/sftorch/releases/latest) on the phone.
+3. Tap the downloaded file (in the browser's downloads or the File Manager) and confirm **Install**.
 
-```sh
-cd ~/Downloads
-curl -LO https://github.com/Bigisoft/sftorch/releases/latest/download/sftorch-aarch64.tar.gz
-tar xzf sftorch-aarch64.tar.gz && chmod 700 sftorch
-devel-su sh sftorch/install.sh "$PWD/sftorch"
-```
+The power button shortcut works right away. The brightness slider is added to the top menu right after the flashlight switch. If you do not see it, add "Flashlight brightness" in Settings > Top menu, and restart the phone once if needed. The **Flashlight** app is in the app grid.
 
-`devel-su` asks for your root password. The installer adds the brightness slider to the top menu right after the flashlight switch. If you do not see it, add "Flashlight brightness" in Settings > Top menu, and restart the phone once if needed.
+**Updating:** download the newer RPM from the Releases page and tap it; your brightness setting is kept, and if you took the slider out of the top menu it stays out.
 
 ## How it works (technical)
 
@@ -31,34 +28,25 @@ devel-su sh sftorch/install.sh "$PWD/sftorch"
 - **Brightness**: the flash chip (AW36515 on i2c, exposed as V4L2 sub-devices with the control "Intensity, Torch Mode") supports 980 to 500780 uA. The kernel driver rewrites the torch current to 150 mA on every switch-on, so sftorch writes the chosen level right after each switch-on, verifies it against the chip registers (regmap debugfs) and rewrites it if needed during the first two seconds. 100% equals the stock 150 mA; lower levels follow a perceptual curve.
 - **Low battery**: the MediaTek flashlight driver's protection (`flashlight_pt`: low voltage, low battery, over current, strict) is relaxed at start; sftorch turns the light off at 3% unless charging, checked every 15 s and at switch-on.
 - **UI**: the service exports `org.sftorch` on the session bus (`State()`, `SetBrightness(i)`, `Toggle()`). The top menu slider is a jolla-settings entry (`/usr/share/jolla-settings/entries/sftorch.json`, `FlashlightBrightnessSlider.qml`), the app is a Silica QML app.
-- Runs as root; written in Go, one static linux/arm64 binary.
+- **Top menu entry**: the slider is added to the user's `/desktop/lipstick-jolla-home/topmenu_shortcuts` (dconf) by `/usr/lib/oneshot.d/sftorch-topmenu`, which always runs as the user, not as root: the package runs it with `add-oneshot --all-users --now` on first install (right away, or at the next login if no session runs), and with `remove` on uninstall.
+- Runs as root; written in Go, one static linux/arm64 binary `/usr/bin/sftorch`, system unit `sftorch.service`.
 
 ### Requirements
 
-- Sailfish OS 5.x on aarch64. Root (Developer mode).
+- Sailfish OS 5.x on aarch64. Untrusted software allowed for the install; Developer mode is not needed.
 - The power button shortcut and the app work on any Jolla phone with the stock flashlight provider.
 - **Brightness** needs the AW36515 flash chip (Jolla Phone 2026). On other phones the slider has no effect and the light stays at its normal brightness.
 - The low-battery change needs the MediaTek `flashlight_pt` interface; elsewhere it is skipped.
 
-### Build from source
+### Packaging and building from source
 
-```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags '-s -w' -o sftorch .
-```
+sftorch is an RPM (`rpm/sftorch.spec`) built by GitHub Actions (`.github/workflows/rpm.yml`): a pushed version tag cross-compiles the service (`CGO_ENABLED=0 GOOS=linux GOARCH=arm64`) and runs `rpmbuild --target aarch64` on Ubuntu, then attaches the RPM to the release. The package installs `/usr/bin/sftorch`, `/usr/lib/systemd/system/sftorch.service` (enabled in `%post`, so it can be switched off like any service), the app and the slider under `/usr/share/sftorch`, the desktop file, the jolla-settings entry and the top menu job in `/usr/lib/oneshot.d`, and keeps its state in `/var/lib/sftorch`. Installing it over an older script install stops the old service and removes the old copies in `/usr/local/bin` and `/etc/systemd/system`.
 
-Put `sftorch`, `sftorch.service`, `app/qml/sftorch.qml`, `app/sftorch.desktop`, `app/icon.png`, `topmenu/FlashlightBrightnessSlider.qml`, `topmenu/sftorch.json` and `install.sh` in one folder, `chmod 700` it, copy it to the phone and run `install.sh` on it as above.
+To build locally on Linux, install `rpm` and Go, then follow the steps in the workflow file.
 
 ## Uninstall
 
-As root (`devel-su`):
-
-```sh
-systemctl disable --now sftorch        # puts the original power key actions back
-rm /usr/local/bin/sftorch /etc/systemd/system/sftorch.service
-rm /usr/share/applications/sftorch.desktop /usr/share/jolla-settings/entries/sftorch.json
-rm -r /usr/share/sftorch /var/lib/sftorch
-systemctl daemon-reload
-```
+Long-press **Flashlight** in the app grid and tap the **X**, or in the Terminal: `devel-su pkcon remove sftorch`. This puts the original power button actions back, takes the slider out of the top menu and removes the app and its saved state.
 
 ## License
 
