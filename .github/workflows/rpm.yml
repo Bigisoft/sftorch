@@ -25,7 +25,7 @@ jobs:
           GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o src/sftorch .
       - name: Collect files
         run: |
-          cp sftorch.service app/sftorch.desktop app/icon.png app/qml/sftorch.qml src/
+          cp sftorch.service app/sftorch.desktop app/icon.png app/qml/sftorch.qml src/ && cp update/* src/
           cp topmenu/FlashlightBrightnessSlider.qml topmenu/sftorch.json topmenu/sftorch-topmenu src/
       - name: Build the RPM
         run: |

@@ -1,9 +1,11 @@
 import QtQuick 2.0
 import Sailfish.Silica 1.0
+import Nemo.Configuration 1.0
 import Nemo.DBus 2.0
 
 ApplicationWindow {
     id: app
+    ConfigurationValue { id: updateChecks; key: "/apps/sfupdate/enabled"; defaultValue: true }
 
     property bool torchOn: false
     property int brightness: 100
@@ -69,6 +71,25 @@ ApplicationWindow {
                     spacing: Theme.paddingLarge
 
                     PageHeader { title: qsTr("Flashlight") }
+                    BackgroundItem {
+                        id: updateNotice
+                        width: parent.width
+                        height: updateLabel.height + 2 * Theme.paddingMedium
+                        visible: updateAvail.value !== "" && updateChecks.value !== false
+                        onClicked: Qt.openUrlExternally("https://github.com/Bigisoft/sftorch/releases/latest")
+                        ConfigurationValue { id: updateAvail; key: "/apps/sfupdate/available/sftorch"; defaultValue: "" }
+                        Rectangle { anchors.fill: parent; color: Theme.rgba(Theme.highlightBackgroundColor, 0.25) }
+                        Label {
+                            id: updateLabel
+                            x: Theme.horizontalPageMargin
+                            width: parent.width - 2 * x
+                            anchors.verticalCenter: parent.verticalCenter
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.fontSizeSmall
+                            color: updateNotice.highlighted ? Theme.highlightColor : Theme.primaryColor
+                            text: "Version " + updateAvail.value + " is available. Tap to open the download page."
+                        }
+                    }
 
                     Item {
                         width: parent.width
@@ -139,6 +160,13 @@ ApplicationWindow {
                         color: Theme.secondaryHighlightColor
                         font.pixelSize: Theme.fontSizeSmall
                         text: qsTr("Double-press the power button to switch the flashlight on, with the screen on or off. One press switches it off again.\n\nThe brightness also applies to the flashlight switch in the top menu. The flashlight turns off by itself at %1% battery unless the phone is charging.").arg(app.minBattery)
+                    }
+
+                    TextSwitch {
+                        text: "Check for updates"
+                        description: "Once a day, asks GitHub whether a newer version of this app or of the other add-ons from the same author is out, and shows a notification. Applies to all of them."
+                        checked: updateChecks.value !== false
+                        onClicked: updateChecks.value = checked
                     }
                 }
             }
