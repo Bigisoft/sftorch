@@ -84,6 +84,12 @@ fi
 if [ "$1" -eq 0 ]; then
     # puts the original power key actions back
     systemctl disable --now sftorch >/dev/null 2>&1 || :
+    # and so does this, for a service that was not running or had crashed.
+    # The saved originals go only once no power key action is ours any more:
+    # kept, they let a later install put the keys right
+    if /usr/bin/sftorch restore >/dev/null 2>&1; then
+        rm -f /var/lib/sftorch/*.json /var/lib/sftorch/*.tmp
+    fi
     # take the slider out of each user's top menu, as that user, and drop
     # a run of the job that is still waiting for a login
     for u in $(getent group users | cut -d: -f4 | tr ',' ' '); do
@@ -97,7 +103,7 @@ systemctl daemon-reload >/dev/null 2>&1 || :
 if [ "$1" -ge 1 ]; then
     systemctl try-restart sftorch >/dev/null 2>&1 || :
 else
-    rm -rf /var/lib/sftorch
+    rmdir /var/lib/sftorch 2>/dev/null || :
 fi
 
 %files

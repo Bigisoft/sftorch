@@ -13,7 +13,8 @@
 //
 // The power key is configured in mce (actions_double_on/off -> dbus2, which
 // mce reports as com.nokia.mce.signal.power_button_trigger("event2")); the
-// original mce values are saved and put back when the service stops.
+// original mce values are saved and put back when the service stops, and
+// "sftorch restore" puts them back after a service that did not stop cleanly.
 // The flashlight itself is switched through the stock provider
 // (org.sailfish.flashlight.provider on the user's session bus), so the top
 // menu toggle stays in sync. The app talks to org.sftorch on the session bus.
@@ -39,17 +40,17 @@ import (
 )
 
 const (
-	sessionAddr = "unix:path=/run/user/100000/dbus/user_bus_socket"
-	provName    = "org.sailfish.flashlight.provider"
-	provPath    = "/org/sailfish/flashlight/provider"
-	provIface   = "org.sailfish.flashlight.provider"
-	svcName     = "org.sftorch"
-	svcPath     = "/org/sftorch"
+	provName  = "org.sailfish.flashlight.provider"
+	provPath  = "/org/sailfish/flashlight/provider"
+	provIface = "org.sailfish.flashlight.provider"
+	svcName   = "org.sftorch"
+	svcPath   = "/org/sftorch"
 
 	stateDir     = "/var/lib/sftorch"
 	settingsFile = stateDir + "/settings.json"
 	mceOrigFile  = stateDir + "/mce-orig.json"
 	ptFile       = "/sys/class/flashlight_core/flashlight/flashlight_pt"
+	ptSaveFile   = "/run/sftorch-pt-strict" // the driver's own strict flag, until the next boot
 	batteryDir   = "/sys/class/power_supply/battery"
 
 	minBattery = 3 // percent; the light goes off at or below this
@@ -75,6 +76,28 @@ const (
 )
 
 var powerKeys = []string{"actions_double_on", "actions_double_off", "actions_single_on", "actions_single_off"}
+
+// mce's built-in power key actions: what a key goes back to when it was left
+// on one of ours and the saved original is gone.
+var mceDefaults = map[string]string{
+	"actions_double_on":  "blank,tklock,devlock,vibrate",
+	"actions_double_off": "unblank,tkunlock",
+	"actions_single_on":  "blank,tklock",
+	"actions_single_off": "unblank",
+}
+
+// sessionAddr returns the address of the user's session bus: the first
+// user's (uid 100000 on Sailfish), or else that of the user who is logged in.
+func sessionAddr() string {
+	const sock = "/dbus/user_bus_socket"
+	p := "/run/user/100000" + sock
+	if _, err := os.Stat(p); err != nil {
+		if m, _ := filepath.Glob("/run/user/[1-9]*" + sock); len(m) > 0 {
+			p = m[0]
+		}
+	}
+	return "unix:path=" + p
+}
 
 type settings struct {
 	Brightness int `json:"brightness"`
@@ -134,16 +157,76 @@ func batteryLow() (bool, int) {
 	return c <= minBattery && !charging, c
 }
 
+// ptRead returns the flash driver's power-throttling state,
+// "<low_vol> <low_bat> <over_cur> <strict>" (the last line of the file; a
+// line of column names comes first).
+func ptRead() ([4]int, error) {
+	var v [4]int
+	b, err := os.ReadFile(ptFile)
+	if err != nil {
+		return v, err
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	f := strings.Fields(lines[len(lines)-1])
+	if len(f) != 4 {
+		return v, fmt.Errorf("unexpected content %q", lines[len(lines)-1])
+	}
+	for i := range v {
+		if v[i], err = strconv.Atoi(f[i]); err != nil {
+			return v, err
+		}
+	}
+	return v, nil
+}
+
+func ptWrite(v [4]int) error {
+	return os.WriteFile(ptFile, []byte(fmt.Sprintf("%d %d %d %d\n", v[0], v[1], v[2], v[3])), 0)
+}
+
 // ptRelax turns off the flash driver's strict power-throttling mode: on a
 // low-battery event the driver then lowers the current instead of refusing
-// to light. Format: "<low_vol> <low_bat> <over_cur> <strict>".
+// to light. Only the strict flag is changed; the driver's low-voltage,
+// low-battery and over-current levels are written back as read. The flag's
+// own value is kept in ptSaveFile and put back by ptRestore.
 func ptRelax() {
-	if err := os.WriteFile(ptFile, []byte("0 0 0 0\n"), 0); err != nil {
+	v, err := ptRead()
+	if err != nil {
 		log.Printf("power throttling: %v", err)
 		return
 	}
-	b, _ := os.ReadFile(ptFile)
-	log.Printf("power throttling relaxed: %s", strings.Join(strings.Fields(string(b)), " "))
+	if v[3] == 0 {
+		return // not strict, or relaxed by an earlier run
+	}
+	if err := os.WriteFile(ptSaveFile, []byte(strconv.Itoa(v[3])+"\n"), 0600); err != nil {
+		log.Printf("power throttling: %v", err)
+		return
+	}
+	v[3] = 0
+	if err := ptWrite(v); err != nil {
+		log.Printf("power throttling: %v", err)
+		os.Remove(ptSaveFile)
+		return
+	}
+	log.Printf("power throttling: strict mode off")
+}
+
+// ptRestore puts the driver's own strict flag back (service stop, removal).
+func ptRestore() {
+	strict, err := readInt(ptSaveFile)
+	if err != nil {
+		return // never relaxed in this boot
+	}
+	v, err := ptRead()
+	if err == nil {
+		v[3] = strict
+		err = ptWrite(v)
+	}
+	if err != nil {
+		log.Printf("power throttling: %v", err)
+		return
+	}
+	os.Remove(ptSaveFile)
+	log.Printf("power throttling: strict mode back to %d", strict)
 }
 
 // ---------- torch brightness (V4L2 subdevices of the flash chip) ----------
@@ -170,11 +253,16 @@ func ioctl(fd uintptr, cmd uintptr, p unsafe.Pointer) error {
 	return nil
 }
 
-// torchDevices lists the V4L2 subdevices that have a torch intensity control.
+// torchDevices lists the V4L2 subdevices of the flash chip (one per LED,
+// named "aw36515-led0", ...) that have a torch intensity control. Another
+// chip's subdevices are never written to.
 func torchDevices() []string {
 	var out []string
 	names, _ := filepath.Glob("/sys/class/video4linux/v4l-subdev*")
 	for _, n := range names {
+		if b, err := os.ReadFile(filepath.Join(n, "name")); err != nil || !strings.HasPrefix(strings.TrimSpace(string(b)), chipName) {
+			continue
+		}
 		dev := "/dev/" + filepath.Base(n)
 		f, err := os.OpenFile(dev, os.O_RDWR, 0)
 		if err != nil {
@@ -396,7 +484,7 @@ func ours(v string) bool { return v == actToggle || v == actOff }
 
 // loadOriginals reads the saved original power key actions, or saves the
 // current ones on the first run. A value that is already ours (left over
-// from a crash) is never saved as an original.
+// from a crash) is never saved as an original: mce's default stands in.
 func (s *service) loadOriginals() error {
 	saved := map[string]string{}
 	_ = readJSON(mceOrigFile, &saved)
@@ -410,7 +498,8 @@ func (s *service) loadOriginals() error {
 			return err
 		}
 		if ours(cur) {
-			return fmt.Errorf("%s is %q and no original is saved", k, cur)
+			cur = mceDefaults[k]
+			log.Printf("power key: %s was left on ours and no original is saved; using mce's default %q", k, cur)
 		}
 		saved[k] = cur
 		changed = true
@@ -447,6 +536,31 @@ func (s *service) hookSingle(on bool) {
 	s.singleHook = on
 }
 
+// unhookLeftover puts back every power key action that is still one of ours:
+// all of them (restore, before removal), or only the single press, which a
+// run that crashed while the light was on leaves as "light off". Returns
+// false if a key could not be read or set.
+func (s *service) unhookLeftover(keys []string) bool {
+	good := true
+	for _, k := range keys {
+		cur, err := s.mceGet(k)
+		if err == nil && ours(cur) {
+			v, ok := s.orig[k]
+			if !ok || ours(v) {
+				v = mceDefaults[k]
+			}
+			if err = s.mceSet(k, v); err == nil {
+				log.Printf("power key: %s put back to %q", k, v)
+			}
+		}
+		if err != nil {
+			log.Printf("power key: %v", err)
+			good = false
+		}
+	}
+	return good
+}
+
 func (s *service) restorePowerKey() {
 	for _, k := range powerKeys {
 		if v, ok := s.orig[k]; ok {
@@ -460,11 +574,19 @@ func (s *service) restorePowerKey() {
 
 // ---------- flashlight provider ----------
 
+// session returns the session bus connection, nil while there is none.
+func (s *service) session() *dbus.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sess
+}
+
 func (s *service) provOn() (bool, error) {
-	if s.sess == nil {
+	c := s.session()
+	if c == nil {
 		return false, errors.New("no session bus")
 	}
-	v, err := s.sess.Object(provName, provPath).GetProperty(provIface + ".flashlightOn")
+	v, err := c.Object(provName, provPath).GetProperty(provIface + ".flashlightOn")
 	if err != nil {
 		return false, err
 	}
@@ -473,10 +595,11 @@ func (s *service) provOn() (bool, error) {
 }
 
 func (s *service) provToggle() error {
-	if s.sess == nil {
+	c := s.session()
+	if c == nil {
 		return errors.New("no session bus")
 	}
-	return s.sess.Object(provName, provPath).Call(provIface+".toggleFlashlight", 0).Err
+	return c.Object(provName, provPath).Call(provIface+".toggleFlashlight", 0).Err
 }
 
 // setOn switches the light to the wanted state. fromKey marks a power-key
@@ -583,7 +706,7 @@ func (a api) Toggle() (bool, *dbus.Error) {
 // ---------- bus loops ----------
 
 func (s *service) connectSession() error {
-	c, err := dbus.Connect(sessionAddr)
+	c, err := dbus.Connect(sessionAddr())
 	if err != nil {
 		return err
 	}
@@ -627,7 +750,9 @@ func (s *service) connectSession() error {
 		}
 		log.Printf("session bus closed")
 		s.mu.Lock()
-		s.sess = nil
+		if s.sess == c {
+			s.sess = nil
+		}
 		s.mu.Unlock()
 	}()
 	log.Printf("session bus connected")
@@ -635,7 +760,10 @@ func (s *service) connectSession() error {
 }
 
 func (s *service) watchPowerKey() error {
-	if err := s.sys.AddMatchSignal(dbus.WithMatchInterface("com.nokia.mce.signal"),
+	// only from mce itself: any other program on the system bus could send
+	// a signal of this name
+	if err := s.sys.AddMatchSignal(dbus.WithMatchSender("com.nokia.mce"),
+		dbus.WithMatchInterface("com.nokia.mce.signal"),
 		dbus.WithMatchMember("power_button_trigger")); err != nil {
 		return err
 	}
@@ -666,8 +794,42 @@ func (s *service) watchPowerKey() error {
 	return nil
 }
 
+// restoreMain is "sftorch restore": puts back whatever a service that is no
+// longer running left behind, the power key actions and the flash driver's
+// strict flag. The package runs it before removal, after stopping the
+// service. Exit status 0 means no power key action is ours any more.
+func restoreMain() int {
+	done := make(chan int, 1)
+	go func() {
+		s := &service{orig: map[string]string{}}
+		var err error
+		if s.sys, err = dbus.ConnectSystemBus(); err != nil {
+			log.Printf("system bus: %v", err)
+			done <- 1
+			return
+		}
+		_ = readJSON(mceOrigFile, &s.orig)
+		rc := 0
+		if !s.unhookLeftover(powerKeys) {
+			rc = 1
+		}
+		ptRestore()
+		done <- rc
+	}()
+	select {
+	case rc := <-done:
+		return rc
+	case <-time.After(20 * time.Second):
+		log.Printf("restore: mce does not answer")
+		return 1
+	}
+}
+
 func main() {
 	log.SetFlags(0)
+	if len(os.Args) > 1 && os.Args[1] == "restore" {
+		os.Exit(restoreMain())
+	}
 	if len(os.Args) > 1 && os.Args[1] == "brightness" && len(os.Args) > 2 {
 		// Test helper: set the brightness once and show what the chip holds.
 		p, _ := strconv.Atoi(os.Args[2])
@@ -701,6 +863,7 @@ func main() {
 	if err := s.loadOriginals(); err != nil {
 		log.Fatalf("power key originals: %v", err)
 	}
+	s.unhookLeftover([]string{"actions_single_on", "actions_single_off"})
 	if err := s.watchPowerKey(); err != nil {
 		log.Fatalf("power key: %v", err)
 	}
@@ -726,6 +889,7 @@ func main() {
 			s.mu.Lock()
 			s.restorePowerKey()
 			s.mu.Unlock()
+			ptRestore()
 			log.Printf("sftorch: stopped, power key restored")
 			return
 		case <-tick.C:
