@@ -12,6 +12,9 @@ ApplicationWindow {
     property int battery: -1
     property int minBattery: 3
     property bool serviceUp: false
+    // the brightness slider is being dragged (the slider itself lives in
+    // the page component, out of reach of this window's functions)
+    property bool sliderDown: false
     property string error: ""
 
     DBusInterface {
@@ -23,13 +26,14 @@ ApplicationWindow {
 
     function refresh() {
         svc.typedCall("State", [], function (json) {
-            var s = JSON.parse(json)
-            torchOn = s.on
+            var s
+            try { s = JSON.parse(json) } catch (e) { return }
+            serviceUp = true
+            torchOn = s.on === true
             battery = s.battery
             minBattery = s.min
-            if (!slider.down)
+            if (!sliderDown)
                 brightness = s.brightness
-            serviceUp = true
         }, function () { serviceUp = false })
     }
 
@@ -56,7 +60,7 @@ ApplicationWindow {
     Timer {
         id: sendTimer
         interval: 120
-        onTriggered: svc.typedCall("SetBrightness", [{ "type": "i", "value": Math.round(slider.value) }])
+        onTriggered: svc.typedCall("SetBrightness", [{ "type": "i", "value": app.brightness }])
     }
 
     initialPage: Component {
@@ -137,10 +141,20 @@ ApplicationWindow {
                         value: app.brightness
                         valueText: Math.round(value) + "%"
                         enabled: app.serviceUp
-                        onValueChanged: if (down) sendTimer.restart()
-                        onDownChanged: if (!down) {
+                        // at most every 120 ms while dragging (restarting the
+                        // timer on every move would hold the value back until
+                        // the finger stops), and the final value on release
+                        onValueChanged: if (down) {
                             app.brightness = Math.round(value)
-                            sendTimer.restart()
+                            if (!sendTimer.running)
+                                sendTimer.start()
+                        }
+                        onDownChanged: {
+                            app.sliderDown = down
+                            if (!down) {
+                                app.brightness = Math.round(value)
+                                sendTimer.restart()
+                            }
                         }
                     }
 
@@ -159,7 +173,7 @@ ApplicationWindow {
                         wrapMode: Text.Wrap
                         color: Theme.secondaryHighlightColor
                         font.pixelSize: Theme.fontSizeSmall
-                        text: qsTr("Double-press the power button to switch the flashlight on, with the screen on or off. One press switches it off again.\n\nThe brightness also applies to the flashlight switch in the top menu. The flashlight turns off by itself at %1% battery unless the phone is charging.").arg(app.minBattery)
+                        text: qsTr("Double-press the power button to switch the flashlight on, with the screen on or off. After that, one press switches it off again. A light switched on here or in the top menu goes off with a double press.\n\nThe brightness also applies to the flashlight switch in the top menu. The flashlight turns off by itself at %1% battery unless the phone is charging.").arg(app.minBattery)
                     }
 
                     TextSwitch {

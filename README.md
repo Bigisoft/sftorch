@@ -4,7 +4,7 @@
 
 ## What it does for you
 
-- **Double press the power button** to turn the flashlight on, even with the screen off or locked. One more press turns it off.
+- **Double press the power button** to turn the flashlight on, even with the screen off or locked. One more press turns it off. A light switched on in the app or the top menu goes off with a double press (a single press then works the screen as usual).
 - **Adjustable brightness**, like on Android: a slider in the top menu (pull down from the top of the screen) and in the Flashlight app, from a soft glow up to the normal full brightness. The top menu slider shows only while the light is on; slide it down to 0% to turn the light off (it comes back at the brightness it had before).
 - **Works until the battery is almost empty.** Normally the flashlight refuses to turn on when the battery is low; with sftorch it keeps working down to 3%, then switches itself off to save the last bit of power (not while charging).
 - A **Flashlight app** with a big on/off button, the brightness slider and a cover action.
