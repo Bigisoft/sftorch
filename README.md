@@ -5,7 +5,7 @@
 ## What it does for you
 
 - **Double press the power button** to turn the flashlight on, even with the screen off or locked. One more press turns it off.
-- **Adjustable brightness**, like on Android: a slider in the top menu (pull down from the top of the screen) and in the Flashlight app, from a soft glow up to the normal full brightness.
+- **Adjustable brightness**, like on Android: a slider in the top menu (pull down from the top of the screen) and in the Flashlight app, from a soft glow up to the normal full brightness. The top menu slider shows only while the light is on; slide it down to 0% to turn the light off (it comes back at the brightness it had before).
 - **Works until the battery is almost empty.** Normally the flashlight refuses to turn on when the battery is low; with sftorch it keeps working down to 3%, then switches itself off to save the last bit of power (not while charging).
 - A **Flashlight app** with a big on/off button, the brightness slider and a cover action.
 
@@ -27,7 +27,7 @@ The power button shortcut works right away. The brightness slider is added to th
 - **Switching** goes through the stock flashlight provider (`org.sailfish.flashlight.provider` on the session bus, backed by droidmedia and the camera HAL), so the top menu switch stays in sync.
 - **Brightness**: the flash chip (AW36515 on i2c, exposed as V4L2 sub-devices with the control "Intensity, Torch Mode") supports 980 to 500780 uA. The kernel driver rewrites the torch current to 150 mA on every switch-on, so sftorch writes the chosen level right after each switch-on, verifies it against the chip registers (regmap debugfs) and rewrites it if needed during the first two seconds. 100% equals the stock 150 mA; lower levels follow a perceptual curve.
 - **Low battery**: the MediaTek flashlight driver's protection (`flashlight_pt`: low voltage, low battery, over current, strict) has its strict flag turned off at start (the other three are left as the driver has them) and put back when the service stops; sftorch turns the light off at 3% unless charging, checked every 15 s and at switch-on.
-- **UI**: the service exports `org.sftorch` on the session bus (`State()`, `SetBrightness(i)`, `Toggle()`). The top menu slider is a jolla-settings entry (`/usr/share/jolla-settings/entries/sftorch.json`, `FlashlightBrightnessSlider.qml`), the app is a Silica QML app.
+- **UI**: the service exports `org.sftorch` on the session bus (`State()`, `SetBrightness(i)`, `Toggle()`). The top menu slider is a jolla-settings entry (`/usr/share/jolla-settings/entries/sftorch.json`, `FlashlightBrightnessSlider.qml`); while the light is off it folds to zero height and opacity instead of `visible: false` (the menu's grid keeps the same items), it asks the service only while the top menu is open, and it sends values while dragging at most every 120 ms. The app is a Silica QML app.
 - **Top menu entry**: the slider is added to the user's `/desktop/lipstick-jolla-home/topmenu_shortcuts` (dconf) by `/usr/lib/oneshot.d/sftorch-topmenu`, which always runs as the user, not as root: the package runs it with `add-oneshot --all-users --now` on first install (right away, or at the next login if no session runs), and with `remove` on uninstall.
 - Runs as root; written in Go, one static linux/arm64 binary `/usr/bin/sftorch`, system unit `sftorch.service`.
 
